@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Daily Games Radar</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7f9;--fg:#1d2330;--card:#ffffff;--line:#d5dae3;--muted:#667085;--ok:#2ea043;--bad:#b45309}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--card:#161b22;--line:#30363d;--muted:#8b949e;--ok:#3fb950;--bad:#d29922}}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg)}
+h1{font-size:1.2rem;margin:0 0 12px}
+.wrap{display:grid;grid-template-columns:minmax(280px,420px) 1fr;gap:16px;max-width:1100px;margin:0 auto;align-items:start}
+@media (max-width:800px){.wrap{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
+label{display:block;font-size:.78rem;color:var(--muted);margin:8px 0 2px}
+input[type=email],input[type=date]{font:inherit;font-size:.9rem;background:transparent;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+input[type=email]{width:100%;margin-bottom:8px}
+textarea{width:100%;height:56px;resize:vertical;font:inherit;font-family:ui-monospace,Consolas,monospace;font-size:.8rem;background:transparent;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+textarea:disabled{opacity:.6}
+button{font:inherit;font-size:.85rem;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+.bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.res{font-size:.78rem;margin-top:2px;min-height:1em}
+.ok{color:var(--ok)}
+.bad{color:var(--bad)}
+.note{font-size:.78rem;color:var(--muted);margin-top:10px}
+svg{display:block;width:100%;max-width:440px;margin:0 auto}
+svg text{fill:var(--fg);font-size:12px}
+.legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:8px;font-size:.9rem}
+.legend span{display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%}
+table{width:100%;border-collapse:collapse;font-size:.88rem;margin-top:12px}
+th,td{padding:6px;border-bottom:1px solid var(--line);text-align:right}
+th:first-child,td:first-child{text-align:left}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+</head>
+<body>
+<h1>Daily Games Radar</h1>
+
+<div id="auth" class="card" style="max-width:420px;margin:24px auto" hidden>
+  <p style="margin-top:0">Enter your email and we'll send you a sign-in link.</p>
+  <input type="email" id="email" placeholder="you@example.com" autocomplete="email">
+  <button id="sendLink">Send sign-in link</button>
+  <div class="note" id="authMsg"></div>
+</div>
+
+<div id="app" class="wrap" hidden>
+  <div class="card">
+    <div class="bar">
+      <strong id="me"></strong>
+      <button id="signout" style="margin-left:auto">Sign out</button>
+    </div>
+    <div class="bar">
+      <label for="day" style="margin:0">Day</label>
+      <input type="date" id="day">
+      <button id="today">Today</button>
+    </div>
+    <div id="forms"></div>
+    <p class="note">Your entries can be changed until midnight Belgrade time. Past days are read-only, and you can't delete entries.</p>
+  </div>
+
+  <div class="card">
+    <div id="chart"></div>
+    <div class="legend" id="legend"></div>
+    <div id="table"></div>
+    <p class="note">Each game is scored 0 to 100. Wordle: 1 guess = 100, 6 guesses = 17, X = 0. Magnitudle: score ÷ 500. Krillion: score ÷ 700. Perceptle: its bracketed total. Click a name to highlight that player.</p>
+  </div>
+</div>
+
+<script>
+const SUPABASE_URL = 'https://zkqgcgefpqyrjkbgyrmt.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_trZO1NCkYy1e9Xv66a62JQ_nU2eeMCn';
+const TZ = 'Europe/Belgrade';
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+const todayStr = () => new Date().toLocaleDateString('en-CA', { timeZone: TZ });
+
+const GAMES = [
+  { key: 'wordle', label: 'Wordle', hint: 'Wordle 1992 4/6 ...',
+    parse(t) {
+      const m = t.match(/Wordle\s+[\d,]+\s+([1-6X])\/6/i);
+      if (!m) return null;
+      const g = m[1].toUpperCase();
+      return { score: g === 'X' ? 0 : Math.round((7 - Number(g)) / 6 * 100), raw: `${g}/6` };
+    } },
+  { key: 'magnitudle', label: 'Magnitudle', hint: 'Size It Up #115 Score: 320/500 ...',
+    parse(t) {
+      const m = t.match(/Score:\s*(\d+)\s*\/\s*500/i);
+      if (!m) return null;
+      const v = Number(m[1]);
+      return { score: Math.round(v / 500 * 100), raw: `${v}/500` };
+    } },
+  { key: 'krillion', label: 'Krillion', hint: 'Krillion #140 ... then the score line',
+    parse(t) {
+      const h = t.match(/Krillion\s*#\d+/i);
+      if (!h) return null;
+      const m = t.slice(h.index + h[0].length).match(/^\s*(\d{1,3})\s*$/m);
+      if (!m) return null;
+      const v = Number(m[1]);
+      return { score: Math.round(v / 700 * 100), raw: `${v}/700` };
+    } },
+  { key: 'perceptle', label: 'Perceptle', hint: 'Perceptle #138 - A (88)',
+    parse(t) {
+      const m = t.match(/Perceptle[^\n(]*\((\d{1,3})\)/i);
+      if (!m) return null;
+      const v = Math.min(100, Number(m[1]));
+      return { score: v, raw: `${v}/100` };
+    } }
+];
+
+const COLORS = ['#2dd4f3', '#f59e0b', '#a78bfa', '#34d399'];
+let me = null;
+let profiles = [];
+let scores = {};        // scores[playerId][game] = {score, raw}
+let texts = {};         // my pasted text per game, for the selected day
+let day = todayStr();
+let formsDay = null;
+let highlight = null;   // player id
+let saveTimers = {};
+let refreshing = false;
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const isToday = () => day === todayStr();
+
+// ---------- login ----------
+document.getElementById('sendLink').onclick = async () => {
+  const email = document.getElementById('email').value.trim();
+  if (!email) return;
+  const { error } = await sb.auth.signInWithOtp({
+    email,
+    options: { emailRedirectTo: location.href.split('#')[0].split('?')[0] }
+  });
+  document.getElementById('authMsg').textContent = error ? error.message : 'Check your email for the sign-in link.';
+};
+document.getElementById('signout').onclick = () => sb.auth.signOut();
+
+sb.auth.onAuthStateChange((_event, session) => {
+  if (session) start(session.user);
+  else {
+    me = null;
+    document.getElementById('app').hidden = true;
+    document.getElementById('auth').hidden = false;
+  }
+});
+
+async function start(user) {
+  me = user;
+  document.getElementById('auth').hidden = true;
+  document.getElementById('app').hidden = false;
+  document.getElementById('day').max = todayStr();
+  if (!refreshing) {
+    refreshing = true;
+    setInterval(() => loadAll(false), 60000);
+  }
+  day = todayStr();
+  document.getElementById('day').value = day;
+  await loadAll(true);
+}
+
+// ---------- day picker ----------
+document.getElementById('day').onchange = e => {
+  day = e.target.value > todayStr() ? todayStr() : e.target.value;
+  e.target.value = day;
+  loadAll(true);
+};
+document.getElementById('today').onclick = () => {
+  day = todayStr();
+  document.getElementById('day').value = day;
+  loadAll(true);
+};
+
+// ---------- data ----------
+async function loadAll(rebuildForms) {
+  if (!me) return;
+  const [{ data: profs }, { data: rows }] = await Promise.all([
+    sb.from('profiles').select('id,name').order('name'),
+    sb.from('entries').select('player_id,game,raw,pasted,score').eq('day', day)
+  ]);
+  profiles = profs || [];
+  scores = {};
+  texts = {};
+  (rows || []).forEach(r => {
+    if (!scores[r.player_id]) scores[r.player_id] = {};
+    scores[r.player_id][r.game] = { score: r.score, raw: r.raw };
+    if (r.player_id === me.id) texts[r.game] = r.pasted;
+  });
+  const mine = profiles.find(p => p.id === me.id);
+  document.getElementById('me').textContent = mine ? mine.name : 'Account not set up yet';
+
+  if (rebuildForms || formsDay !== day) buildForms();
+  drawChart();
+  drawTable();
+}
+
+// ---------- my entry form ----------
+function buildForms() {
+  formsDay = day;
+  const editable = isToday();
+  document.getElementById('forms').innerHTML = GAMES.map(g => `
+    <label for="t-${g.key}">${g.label}</label>
+    <textarea id="t-${g.key}" ${editable ? '' : 'disabled'} placeholder="${esc(g.hint)}">${esc(texts[g.key] || '')}</textarea>
+    <div class="res" id="r-${g.key}"></div>`).join('');
+  GAMES.forEach(g => {
+    const el = document.getElementById(`t-${g.key}`);
+    if (editable) el.addEventListener('input', e => onType(g.key, e.target.value));
+    const mineScore = scores[me.id] && scores[me.id][g.key];
+    if (mineScore) setStatus(g.key, 'ok', `Saved: ${mineScore.raw} → ${mineScore.score}/100`);
+  });
+}
+
+function setStatus(game, cls, msg) {
+  const el = document.getElementById(`r-${game}`);
+  if (!el) return;
+  el.className = `res ${cls || ''}`;
+  el.textContent = msg || '';
+}
+
+function onType(game, text) {
+  texts[game] = text;
+  clearTimeout(saveTimers[game]);
+  saveTimers[game] = setTimeout(() => save(game), 600);
+}
+
+async function save(game) {
+  const text = texts[game] || '';
+  const g = GAMES.find(x => x.key === game);
+  const r = text.trim() ? g.parse(text) : null;
+  if (!r) {
+    setStatus(game, text.trim() ? 'bad' : '', text.trim() ? 'Could not read this result. Check the pasted text.' : '');
+    return;
+  }
+  const { error } = await sb.from('entries').upsert({
+    player_id: me.id, day, game, pasted: text, raw: r.raw, score: r.score,
+    updated_at: new Date().toISOString()
+  }, { onConflict: 'player_id,day,game' });
+  if (error) { setStatus(game, 'bad', `Not saved: ${error.message}`); return; }
+  if (!scores[me.id]) scores[me.id] = {};
+  scores[me.id][game] = { score: r.score, raw: r.raw };
+  setStatus(game, 'ok', `Saved: ${r.raw} → ${r.score}/100`);
+  drawChart();
+  drawTable();
+}
+
+// ---------- chart ----------
+function drawChart() {
+  const cx = 160, cy = 160, R = 110;
+  const angles = [-90, 0, 90, 180].map(d => d * Math.PI / 180);
+  let sv = `<svg viewBox="0 0 320 320" role="img" aria-label="Radar chart of game scores">`;
+  [0.25, 0.5, 0.75, 1].forEach(lv => {
+    const pts = angles.map(a => `${cx + R * lv * Math.cos(a)},${cy + R * lv * Math.sin(a)}`).join(' ');
+    sv += `<polygon points="${pts}" fill="none" stroke="var(--line)"/>`;
+  });
+  angles.forEach((a, i) => {
+    sv += `<line x1="${cx}" y1="${cy}" x2="${cx + R * Math.cos(a)}" y2="${cy + R * Math.sin(a)}" stroke="var(--line)"/>`;
+    const lx = cx + (R + 26) * Math.cos(a);
+    const ly = cy + (R + 26) * Math.sin(a) + 4;
+    sv += `<text x="${lx}" y="${ly}" text-anchor="middle">${GAMES[i].label}</text>`;
+  });
+  // draw non-highlighted players first so the highlighted one sits on top
+  const order = profiles.map((p, i) => ({ p, i })).sort((a, b) => (a.p.id === highlight) - (b.p.id === highlight));
+  order.forEach(({ p, i }) => {
+    const ps = scores[p.id] || {};
+    const vals = GAMES.map(g => ps[g.key] ? ps[g.key].score : 0);
+    if (!vals.some(v => v > 0)) return;
+    const pts = vals.map((v, k) => {
+      const rad = R * v / 100;
+      return `${cx + rad * Math.cos(angles[k])},${cy + rad * Math.sin(angles[k])}`;
+    }).join(' ');
+    const isHl = highlight === p.id;
+    const dim = highlight !== null && !isHl;
+    const c = COLORS[i % COLORS.length];
+    sv += `<polygon points="${pts}" fill="${c}" fill-opacity="${isHl ? 0.3 : 0.15}" stroke="${c}" stroke-width="${isHl ? 5 : 2}" stroke-opacity="${dim ? 0.3 : 1}"/>`;
+  });
+  sv += `</svg>`;
+  document.getElementById('chart').innerHTML = sv;
+
+  document.getElementById('legend').innerHTML = profiles.map((p, i) => {
+    const c = COLORS[i % COLORS.length];
+    const isHl = highlight === p.id;
+    const dim = highlight !== null && !isHl;
+    return `<span data-hl="${p.id}" style="font-weight:${isHl ? 700 : 400};opacity:${dim ? 0.45 : 1}"><i class="dot" style="background:${c}"></i>${esc(p.name)}</span>`;
+  }).join('');
+}
+
+document.getElementById('legend').addEventListener('click', e => {
+  const el = e.target.closest('[data-hl]');
+  if (!el) return;
+  highlight = highlight === el.dataset.hl ? null : el.dataset.hl;
+  drawChart();
+});
+
+// ---------- table ----------
+function drawTable() {
+  const head = `<tr><th>Player</th>${GAMES.map(g => `<th>${g.label}</th>`).join('')}</tr>`;
+  const rows = profiles.map(p => `<tr><td>${esc(p.name)}</td>${GAMES.map(g => {
+    const s = scores[p.id] && scores[p.id][g.key];
+    return `<td>${s ? s.score : '–'}</td>`;
+  }).join('')}</tr>`).join('');
+  document.getElementById('table').innerHTML = `<table>${head}${rows}</table>`;
+}
+</script>
+</body>
+</html>
