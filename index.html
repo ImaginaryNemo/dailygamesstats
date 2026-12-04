@@ -216,8 +216,7 @@ function buildForms() {
 }
 
 function setStatus(game, cls, msg) {
-  document.getElementById('day').max = todayStr();
-  document.getElementById('day').min = minDay();
+  const el = document.getElementById(`r-${game}`);
   if (!el) return;
   el.className = `res ${cls || ''}`;
   el.textContent = msg || '';
