@@ -10,6 +10,7 @@
 *{box-sizing:border-box}
 body{margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg)}
 h1{font-size:1.2rem;margin:0 0 12px}
+h2{font-size:1rem;margin:18px 0 4px}
 .wrap{display:grid;grid-template-columns:minmax(280px,420px) 1fr;gap:16px;max-width:1100px;margin:0 auto;align-items:start}
 @media (max-width:800px){.wrap{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
@@ -30,8 +31,9 @@ svg text{fill:var(--fg);font-size:12px}
 .legend span{display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none}
 .dot{display:inline-block;width:12px;height:12px;border-radius:50%}
 table{width:100%;border-collapse:collapse;font-size:.88rem;margin-top:12px}
-th,td{padding:6px;border-bottom:1px solid var(--line);text-align:right}
+th,td{padding:6px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}
 th:first-child,td:first-child{text-align:left}
+.recs{font-size:.88rem;margin-top:8px;line-height:1.7}
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 </head>
@@ -57,7 +59,7 @@ th:first-child,td:first-child{text-align:left}
       <button id="today">Today</button>
     </div>
     <div id="forms"></div>
-    <p class="note">You can enter or change results for today and the last 7 days. Older days are read-only, and entries can't be deleted..</p>
+    <p class="note">You can enter or change results for today and the last 7 days. Older days are read-only, and entries can't be deleted.</p>
   </div>
 
   <div class="card">
@@ -65,6 +67,11 @@ th:first-child,td:first-child{text-align:left}
     <div class="legend" id="legend"></div>
     <div id="table"></div>
     <p class="note">Each game is scored 0 to 100. Wordle: 1 guess = 100, 6 guesses = 17, X = 0. Magnitudle: score ÷ 500. Krillion: score ÷ 700. Perceptle: its bracketed total. Click a name to highlight that player.</p>
+
+    <h2>Personal bests</h2>
+    <div id="bests"></div>
+    <div class="recs" id="recs"></div>
+    <p class="note">Best is measured in each game's own units: fewest Wordle guesses, highest score for the others. ★ marks the current record holder (ties share it). Each date is when that best was first set.</p>
   </div>
 </div>
 
@@ -76,6 +83,14 @@ const EDIT_DAYS_BACK = 7;
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const todayStr = () => new Date().toLocaleDateString('en-CA', { timeZone: TZ });
+const minDay = () => {
+  const t = new Date(todayStr() + 'T12:00:00');
+  t.setDate(t.getDate() - EDIT_DAYS_BACK);
+  return t.toLocaleDateString('en-CA');
+};
+const isEditable = () => day >= minDay() && day <= todayStr();
+const dayIndex = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
+const fmtDay = s => new Date(s + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 
 const GAMES = [
   { key: 'wordle', label: 'Wordle', hint: 'Wordle 1992 4/6 ...',
@@ -110,24 +125,33 @@ const GAMES = [
     } }
 ];
 
+// Puzzle number patterns, used to check the pasted result matches the day
+const PUZZLE_RE = {
+  wordle: /Wordle\s+([\d,]+)/i,
+  magnitudle: /Size It Up\s*#(\d+)/i,
+  krillion: /Krillion\s*#(\d+)/i,
+  perceptle: /Perceptle\s*#(\d+)/i
+};
+
+// Personal bests: 'low' means fewer is better (Wordle guesses), otherwise higher is better
+const BETTER = { wordle: 'low', magnitudle: 'high', krillion: 'high', perceptle: 'high' };
+
 const COLORS = ['#2dd4f3', '#f59e0b', '#a78bfa', '#34d399'];
 let me = null;
 let profiles = [];
-let scores = {};        // scores[playerId][game] = {score, raw}
-let texts = {};         // my pasted text per game, for the selected day
+let scores = {};
+let texts = {};
+let allEntries = [];
 let day = todayStr();
 let formsDay = null;
-let highlight = null;   // player id
+let highlight = null;
 let saveTimers = {};
 let refreshing = false;
+// baseline[game] = puzzle number minus day index; expected number = dayIndex(day) + baseline
+// Wordle is fixed: #0 was 19 June 2021
+let baseline = { wordle: -dayIndex('2021-06-19') };
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const minDay = () => {
-  const t = new Date(todayStr() + 'T12:00:00');
-  t.setDate(t.getDate() - EDIT_DAYS_BACK);
-  return t.toLocaleDateString('en-CA');
-};
-const isEditable = () => day >= minDay() && day <= todayStr();
 
 // ---------- login ----------
 document.getElementById('sendLink').onclick = async () => {
@@ -154,13 +178,15 @@ async function start(user) {
   me = user;
   document.getElementById('auth').hidden = true;
   document.getElementById('app').hidden = false;
-  document.getElementById('day').max = todayStr();
+  const dayInput = document.getElementById('day');
+  dayInput.max = todayStr();
+  dayInput.min = minDay();
   if (!refreshing) {
     refreshing = true;
     setInterval(() => loadAll(false), 60000);
   }
   day = todayStr();
-  document.getElementById('day').value = day;
+  dayInput.value = day;
   await loadAll(true);
 }
 
@@ -177,13 +203,31 @@ document.getElementById('today').onclick = () => {
 };
 
 // ---------- data ----------
+function computeBaseline(rows) {
+  const counts = {};
+  rows.forEach(r => {
+    if (r.game === 'wordle') return;
+    const b = r.puzzle - dayIndex(r.day);
+    if (!counts[r.game]) counts[r.game] = {};
+    counts[r.game][b] = (counts[r.game][b] || 0) + 1;
+  });
+  Object.keys(counts).forEach(g => {
+    const best = Object.entries(counts[g]).sort((a, b) => b[1] - a[1])[0];
+    if (best && best[1] >= 2) baseline[g] = Number(best[0]);
+  });
+}
+
 async function loadAll(rebuildForms) {
   if (!me) return;
-  const [{ data: profs }, { data: rows }] = await Promise.all([
+  const [{ data: profs }, { data: rows }, { data: puzzles }, { data: every }] = await Promise.all([
     sb.from('profiles').select('id,name').order('name'),
-    sb.from('entries').select('player_id,game,raw,pasted,score').eq('day', day)
+    sb.from('entries').select('player_id,game,raw,pasted,score').eq('day', day),
+    sb.from('entries').select('game,day,puzzle').not('puzzle', 'is', null),
+    sb.from('entries').select('player_id,game,raw,day')
   ]);
   profiles = profs || [];
+  computeBaseline(puzzles || []);
+  allEntries = every || [];
   scores = {};
   texts = {};
   (rows || []).forEach(r => {
@@ -197,6 +241,7 @@ async function loadAll(rebuildForms) {
   if (rebuildForms || formsDay !== day) buildForms();
   drawChart();
   drawTable();
+  drawBests();
 }
 
 // ---------- my entry form ----------
@@ -206,7 +251,8 @@ function buildForms() {
   document.getElementById('forms').innerHTML = GAMES.map(g => `
     <label for="t-${g.key}">${g.label}</label>
     <textarea id="t-${g.key}" ${editable ? '' : 'disabled'} placeholder="${esc(g.hint)}">${esc(texts[g.key] || '')}</textarea>
-    <div class="res" id="r-${g.key}"></div>`).join('');
+    <div class="res" id="r-${g.key}"></div>`).join('') +
+    (editable ? '' : '<p class="note">This day is read-only.</p>');
   GAMES.forEach(g => {
     const el = document.getElementById(`t-${g.key}`);
     if (editable) el.addEventListener('input', e => onType(g.key, e.target.value));
@@ -236,16 +282,25 @@ async function save(game) {
     setStatus(game, text.trim() ? 'bad' : '', text.trim() ? 'Could not read this result. Check the pasted text.' : '');
     return;
   }
+
+  // Puzzle number check
+  const pm = text.match(PUZZLE_RE[game]);
+  const puzzle = pm ? Number(pm[1].replace(/,/g, '')) : null;
+  if (puzzle !== null && baseline[game] !== undefined) {
+    const expected = dayIndex(day) + baseline[game];
+    if (puzzle !== expected) {
+      setStatus(game, 'bad', `This is #${puzzle}, but #${expected} is expected for ${day}. Check the day or the pasted text.`);
+      return;
+    }
+  }
+
   const { error } = await sb.from('entries').upsert({
-    player_id: me.id, day, game, pasted: text, raw: r.raw, score: r.score,
+    player_id: me.id, day, game, pasted: text, raw: r.raw, score: r.score, puzzle,
     updated_at: new Date().toISOString()
   }, { onConflict: 'player_id,day,game' });
   if (error) { setStatus(game, 'bad', `Not saved: ${error.message}`); return; }
-  if (!scores[me.id]) scores[me.id] = {};
-  scores[me.id][game] = { score: r.score, raw: r.raw };
   setStatus(game, 'ok', `Saved: ${r.raw} → ${r.score}/100`);
-  drawChart();
-  drawTable();
+  loadAll(false);
 }
 
 // ---------- chart ----------
@@ -263,7 +318,6 @@ function drawChart() {
     const ly = cy + (R + 26) * Math.sin(a) + 4;
     sv += `<text x="${lx}" y="${ly}" text-anchor="middle">${GAMES[i].label}</text>`;
   });
-  // draw non-highlighted players first so the highlighted one sits on top
   const order = profiles.map((p, i) => ({ p, i })).sort((a, b) => (a.p.id === highlight) - (b.p.id === highlight));
   order.forEach(({ p, i }) => {
     const ps = scores[p.id] || {};
@@ -304,6 +358,50 @@ function drawTable() {
     return `<td>${s ? s.score : '–'}</td>`;
   }).join('')}</tr>`).join('');
   document.getElementById('table').innerHTML = `<table>${head}${rows}</table>`;
+}
+
+// ---------- personal bests ----------
+function computeBests(rows) {
+  const best = {};   // best[playerId][game] = {value, raw, day}
+  rows.forEach(r => {
+    const v = parseInt(r.raw, 10);
+    if (isNaN(v)) return;                       // skips Wordle X/6
+    if (!best[r.player_id]) best[r.player_id] = {};
+    const cur = best[r.player_id][r.game];
+    const lower = BETTER[r.game] === 'low';
+    const better = !cur || (lower ? v < cur.value : v > cur.value);
+    const tieEarlier = cur && v === cur.value && r.day < cur.day;
+    if (better || tieEarlier) best[r.player_id][r.game] = { value: v, raw: r.raw, day: r.day };
+  });
+  return best;
+}
+
+function drawBests() {
+  const best = computeBests(allEntries);
+
+  const holders = {};
+  GAMES.forEach(g => {
+    const cands = profiles.filter(p => best[p.id] && best[p.id][g.key]);
+    if (!cands.length) { holders[g.key] = []; return; }
+    const lower = BETTER[g.key] === 'low';
+    const vals = cands.map(p => best[p.id][g.key].value);
+    const target = lower ? Math.min(...vals) : Math.max(...vals);
+    holders[g.key] = cands.filter(p => best[p.id][g.key].value === target).map(p => p.id);
+  });
+
+  const head = `<tr><th>Player</th>${GAMES.map(g => `<th>${g.label}</th>`).join('')}</tr>`;
+  const rows = profiles.map(p => `<tr><td>${esc(p.name)}</td>${GAMES.map(g => {
+    const b = best[p.id] && best[p.id][g.key];
+    if (!b) return `<td>–</td>`;
+    const star = holders[g.key].includes(p.id) ? ' ★' : '';
+    return `<td>${esc(b.raw)}${star}<br><span class="note" style="margin:0">${fmtDay(b.day)}</span></td>`;
+  }).join('')}</tr>`).join('');
+  document.getElementById('bests').innerHTML = profiles.length ? `<table>${head}${rows}</table>` : '';
+
+  document.getElementById('recs').innerHTML = GAMES.map(g => {
+    const names = holders[g.key].map(id => esc(profiles.find(p => p.id === id).name));
+    return `<div>${g.label}: <strong>${names.length ? names.join(' & ') : '–'}</strong></div>`;
+  }).join('');
 }
 </script>
 </body>
